@@ -1,0 +1,3 @@
+{"id":"sql-injection-parameterized-query","expected_findings":[{"category":"security","file":"/src/users.py","line":27}]}
+{"id":"n-plus-one-loop","expected_findings":[{"category":"performance","file":"/src/orders.py","line":41}]}
+{"id":"safe-validation-change","expected_findings":[]}

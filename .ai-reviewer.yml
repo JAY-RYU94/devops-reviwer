@@ -1,0 +1,13 @@
+# Repository-specific AI review policy. Keep it versioned with the source code.
+exclude_paths:
+  - "**/package-lock.json"
+  - "**/yarn.lock"
+  - "**/dist/**"
+  - "**/vendor/**"
+enabled_categories: [issue, security, architecture, performance]
+# Empty by default: AI availability or a finding does not fail the build.
+# Example for mature rollout: [critical, high]
+blocking_severities: []
+coding_rules:
+  - "인증·인가 변경은 권한 우회 가능성을 우선 확인한다."
+  - "오류 응답에 비밀정보·개인정보가 포함되지 않는지 확인한다."

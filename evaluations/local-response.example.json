@@ -1,0 +1,9 @@
+{
+  "summary": {
+    "overview": "변경 사항을 검토했습니다.",
+    "risk_level": "low",
+    "key_changes": ["로컬 Git 비교 기반 검토"],
+    "recommended_action": "결과를 확인한 뒤 실제 모델 검토를 실행하세요."
+  },
+  "findings": []
+}

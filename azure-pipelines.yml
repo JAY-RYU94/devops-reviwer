@@ -1,0 +1,24 @@
+# Azure Repos Git uses this pipeline through a Build validation branch policy.
+# Do not add `pr:`: YAML PR triggers are not used for Azure Repos Git.
+trigger: none
+
+pool:
+  name: Self-Hosted
+
+steps:
+  - checkout: self
+
+  - script: |
+      python -m pip install --upgrade pip
+      python -m pip install .
+      ai-reviewer
+    displayName: AI pull request review
+    env:
+      AZDO_COLLECTION_URL: $(System.CollectionUri)
+      AZDO_PAT: $(System.AccessToken)
+      AZDO_PROJECT: $(System.TeamProject)
+      AZDO_REPOSITORY_ID: $(Build.Repository.ID)
+      AZDO_PULL_REQUEST_ID: $(System.PullRequest.PullRequestId)
+      OPENAI_BASE_URL: $(OPENAI_BASE_URL)
+      OPENAI_API_KEY: $(OPENAI_API_KEY)
+      OPENAI_MODEL: $(OPENAI_MODEL)

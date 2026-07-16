@@ -1,0 +1,24 @@
+# Put this small pipeline definition in an application repository.
+# Replace Platform/azure-devops-ai-reviewer with the project/repository that owns this tool.
+trigger: none
+
+resources:
+  repositories:
+    - repository: ai_reviewer
+      type: git
+      name: Platform/azure-devops-ai-reviewer
+      # Pin a release tag or a commit; do not follow main in production.
+      ref: refs/tags/v0.1.0
+
+variables:
+  # Create this Variable Group in Azure DevOps. OPENAI_API_KEY must be secret.
+  - group: ai-reviewer-secrets
+
+pool:
+  name: Self-Hosted
+
+extends:
+  template: templates/ai-reviewer.yml@ai_reviewer
+  parameters:
+    reviewerRepositoryAlias: ai_reviewer
+    reviewerPath: $(Build.SourcesDirectory)/ai_reviewer

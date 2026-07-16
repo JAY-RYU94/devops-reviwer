@@ -1,0 +1,31 @@
+# Reusable Azure Pipelines template.
+# Consume it from each application repository through a repository resource.
+parameters:
+  - name: reviewerRepositoryAlias
+    type: string
+    default: ai_reviewer
+  - name: reviewerPath
+    type: string
+    default: $(Build.SourcesDirectory)/ai_reviewer
+
+steps:
+  - checkout: self
+  - checkout: ${{ parameters.reviewerRepositoryAlias }}
+
+  - script: |
+      python --version
+      python -m pip install --upgrade pip
+      python -m pip install "${{ parameters.reviewerPath }}"
+      ai-reviewer
+    displayName: AI pull request review (Python 3.11+ required)
+    env:
+      # Azure DevOps PR context. Do not replace these with a PAT in YAML.
+      AZDO_COLLECTION_URL: $(System.CollectionUri)
+      AZDO_PAT: $(System.AccessToken)
+      AZDO_PROJECT: $(System.TeamProject)
+      AZDO_REPOSITORY_ID: $(Build.Repository.ID)
+      AZDO_PULL_REQUEST_ID: $(System.PullRequest.PullRequestId)
+      # Define these as secret/protected pipeline variables or a Variable Group.
+      OPENAI_BASE_URL: $(OPENAI_BASE_URL)
+      OPENAI_API_KEY: $(OPENAI_API_KEY)
+      OPENAI_MODEL: $(OPENAI_MODEL)

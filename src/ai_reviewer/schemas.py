@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class SummaryPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    overview: str = Field(min_length=1, max_length=1000)
+    risk_level: Literal["low", "medium", "high", "critical"]
+    key_changes: list[str] = Field(max_length=10)
+    recommended_action: str = Field(min_length=1, max_length=1000)
+
+
+class FindingPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    category: Literal["issue", "security", "architecture", "performance"]
+    severity: Literal["low", "medium", "high", "critical"]
+    file: str = Field(min_length=1, max_length=1000)
+    line: int | None = Field(default=None, ge=1)
+    title: str = Field(min_length=1, max_length=160)
+    evidence: str = Field(min_length=1, max_length=2000)
+    impact: str = Field(min_length=1, max_length=1200)
+    recommendation: str = Field(min_length=1, max_length=1200)
+
+
+class ReviewResponsePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    summary: SummaryPayload
+    findings: list[FindingPayload] = Field(max_length=100)
