@@ -89,7 +89,11 @@ class InlineFindingTemplate:
 
 @dataclass(frozen=True)
 class CompletionTemplate:
+    blocked: bool = False
+
     def render(self, source_commit: str) -> str:
+        if self.blocked:
+            return f"AI 리뷰에서 병합 차단 항목을 확인했습니다.\n\n{review_marker('review-blocked', source_commit)}"
         return f"AI 리뷰를 완료했습니다.\n\n{review_marker('review-complete', source_commit)}"
 
 
@@ -104,8 +108,8 @@ class ReviewCommentTemplateFactory:
             raise ValueError(f"Unsupported review category: {category}")
         return CategoryTemplate(category, findings)
 
-    def create_completion(self) -> CommentTemplate:
-        return CompletionTemplate()
+    def create_completion(self, blocked: bool = False) -> CommentTemplate:
+        return CompletionTemplate(blocked)
 
     def create_inline_finding(self, finding: Finding) -> CommentTemplate:
         return InlineFindingTemplate(finding)
@@ -123,8 +127,8 @@ class ReviewCommentBuilder:
     def category(self, category: str, findings: list[Finding], source_commit: str) -> str:
         return self.factory.create_category(category, findings).render(source_commit)
 
-    def completion(self, source_commit: str) -> str:
-        return self.factory.create_completion().render(source_commit)
+    def completion(self, source_commit: str, *, blocked: bool = False) -> str:
+        return self.factory.create_completion(blocked).render(source_commit)
 
     def inline_finding(self, finding: Finding, source_commit: str) -> str:
         return self.factory.create_inline_finding(finding).render(source_commit)

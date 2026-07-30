@@ -18,6 +18,12 @@ class Settings:
     max_prompt_chars: int
     max_retries: int
     review_policy_path: str
+    repository_root: str = "."
+    max_context_rounds: int = 1
+    max_context_requests: int = 8
+    max_context_files: int = 12
+    max_context_chars: int = 20_000
+    max_context_file_chars: int = 6_000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -34,6 +40,12 @@ class Settings:
             max_prompt_chars=int(os.environ.get("MAX_PROMPT_CHARS", "60000")),
             max_retries=int(os.environ.get("MAX_RETRIES", "3")),
             review_policy_path=os.environ.get("REVIEW_POLICY_PATH", ".ai-reviewer.yml"),
+            repository_root=os.environ.get("REPOSITORY_ROOT", "."),
+            max_context_rounds=int(os.environ.get("MAX_CONTEXT_ROUNDS", "1")),
+            max_context_requests=int(os.environ.get("MAX_CONTEXT_REQUESTS", "8")),
+            max_context_files=int(os.environ.get("MAX_CONTEXT_FILES", "12")),
+            max_context_chars=int(os.environ.get("MAX_CONTEXT_CHARS", "20000")),
+            max_context_file_chars=int(os.environ.get("MAX_CONTEXT_FILE_CHARS", "6000")),
         )
 
     def missing(self) -> list[str]:

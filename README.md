@@ -9,17 +9,19 @@ Azure DevOps Branch Policy (Build Validation)
   -> Azure Pipelines agent
   -> ai-reviewer CLI
   -> Azure DevOps REST API: PR 변경 파일 조회
-  -> OpenAI-compatible /chat/completions
+  -> OpenAI-compatible /chat/completions: 필요한 코드 맥락 계획
+  -> 체크아웃된 Git 소스 커밋: 경로·심볼 맥락 수집
+  -> OpenAI-compatible /chat/completions: 최종 리뷰
   -> Azure DevOps REST API: PR comment thread 게시
 ```
 
-모델은 PR 제목·설명, 소스/대상 브랜치와 커밋, PR 커밋 메시지, 변경 diff를 함께 읽습니다. PR 의도는 맥락으로만 사용하고, finding은 반드시 diff에 있는 근거를 요구합니다.
+모델은 먼저 PR 제목·설명, 소스/대상 브랜치와 커밋, PR 커밋 메시지, 변경 diff를 읽고 최종 판단에 필요한 경로·심볼을 요청합니다. Reviewer는 체크아웃된 저장소의 정확한 source commit에서 정의, 호출부, 인터페이스, 설정, 테스트 등의 제한된 코드 맥락을 수집한 뒤 최종 리뷰를 요청합니다. PR 의도와 추가 코드는 검증 맥락으로만 사용하고, finding은 반드시 diff에 원인이 있어야 합니다. 모델에는 셸 실행 권한이 없으며 Git에 추적된 텍스트 파일의 읽기·검색만 허용합니다.
 
-댓글은 다음 순서로 게시됩니다: **사용자 친화적 한국어 요약** → 일반 이슈 → 보안 → 아키텍처 → 성능. 해당 카테고리에 문제가 없으면 그 카테고리 댓글은 생략합니다. 마지막 완료 마커로 같은 source commit의 중복 검토를 방지합니다. 기본적으로 최대 20개 파일, 파일당 12,000자와 최대 30개 커밋 메시지를 모델에 전송합니다.
+댓글은 **사용자 친화적 한국어 요약**을 먼저 게시하고, 일반 이슈·보안·아키텍처·성능 finding을 각각 가능한 경우 해당 코드 줄의 인라인 댓글로 게시합니다. 마지막 결과 마커로 같은 source commit의 중복 검토를 방지하며, 차단된 리뷰는 재실행해도 실패 상태를 유지합니다. 마커는 현재 Azure DevOps 인증 주체가 작성하고 댓글 마지막에 있는 경우에만 신뢰합니다. 기본적으로 최대 20개 변경 파일, 파일당 12,000자와 최대 30개 커밋 메시지를 diff 입력으로 사용합니다.
 
 각 댓글은 고정 Markdown 템플릿으로 렌더링됩니다. 요약에는 PR 정보·변경 요약·위험도·권장 조치가, 카테고리별 finding에는 위치·근거·영향·권장 조치가 항상 포함됩니다. finding에 유효한 신규 파일 라인이 있으면 Azure DevOps의 **인라인 PR 댓글**로 해당 줄에 게시됩니다. 템플릿 선택은 `ReviewCommentTemplateFactory`, 게시용 댓글 조립은 `ReviewCommentBuilder`가 맡습니다.
 
-`.ai-reviewer.yml`에서 리뷰 제외 경로, 활성 카테고리, 사내 코딩 규칙, 심각도별 파이프라인 차단 기준을 관리합니다. PR 본문·커밋·diff는 모델 전송 전에 일반적인 API 키·토큰·연결 문자열·개인 키 패턴을 마스킹합니다. 대형 PR은 `MAX_PROMPT_CHARS` 이내의 여러 묶음으로 나눠 검토하며, HTTP 오류와 형식에 맞지 않는 모델 응답은 지수 백오프로 재시도합니다.
+`.ai-reviewer.yml`에서 리뷰 제외 경로, 활성 카테고리, 사내 코딩 규칙, 심각도별 파이프라인 차단 기준을 관리합니다. PR 본문·커밋·diff와 추가 코드 맥락은 모델 전송 전에 일반적인 API 키·토큰·연결 문자열·개인 키 패턴을 마스킹합니다. 대형 PR은 `MAX_PROMPT_CHARS` 이내의 여러 묶음으로 나눠 검토하며, HTTP 오류와 형식에 맞지 않는 모델 응답은 지수 백오프로 재시도합니다. 컨텍스트 계획이나 로컬 Git 조회가 실패하면 로그에 경고를 남기고 diff-only 리뷰로 안전하게 축소합니다.
 
 ## 품질 평가
 
@@ -33,7 +35,7 @@ ai-reviewer-evaluate --predictions evaluation-output.jsonl
 
 ## 빠른 시작
 
-Python 3.11 이상이 필요합니다.
+Python 3.11 이상과 Git이 필요합니다.
 
 ```bash
 python -m venv .venv
@@ -50,7 +52,7 @@ pytest
 ai-reviewer --project MyProject --repository-id <repository-guid> --pull-request-id 123
 ```
 
-컨테이너 실행은 `docker build -t azdo-ai-reviewer .` 후 동일한 인자와 필요한 환경 변수를 전달합니다.
+컨테이너 실행은 `docker build -t azdo-ai-reviewer .` 후 동일한 인자와 필요한 환경 변수를 전달합니다. 코드베이스 맥락까지 검토하려면 대상 저장소의 `.git` 디렉터리를 포함해 컨테이너에 읽기 전용으로 마운트하고 `REPOSITORY_ROOT`를 해당 경로로 설정합니다.
 
 ## Azure DevOps 없이 로컬 검토
 
@@ -77,9 +79,9 @@ ai-reviewer-local \
 
 ## 여러 레포에 배포
 
-Reviewer 코드를 각 레포에 복사하지 않습니다. 중앙 도구 레포의 [공통 템플릿](templates/ai-reviewer.yml)을 버전 태그로 고정해 참조합니다. 업무 레포에는 [호출 예제](examples/azure-pipelines.ai-reviewer.yml)처럼 짧은 YAML만 추가한 뒤, 대상 브랜치에 Build Validation 정책을 연결합니다.
+Reviewer 코드를 각 레포에 복사하지 않습니다. 중앙 도구 레포의 [공통 템플릿](templates/ai-reviewer.yml)을 버전 태그로 고정해 참조합니다. 업무 레포에는 [호출 예제](examples/azure-pipelines.ai-reviewer.yml)처럼 짧은 YAML만 추가한 뒤, 대상 브랜치에 Build Validation 정책을 연결합니다. 공통 템플릿은 업무 레포를 `s/application`, reviewer를 `s/ai_reviewer`에 명시적으로 checkout하고 업무 레포의 `.ai-reviewer.yml`을 정책 파일로 사용합니다. 코드 맥락을 source commit 기준으로 읽을 수 있도록 업무 레포는 전체 Git 이력을 checkout합니다.
 
-Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상과 pip를 사전 설치해야 합니다. `UsePythonVersion@0`는 self-hosted agent에서 Python을 내려받지 않으므로 공통 템플릿은 설치된 `python`을 사용합니다. `ai-reviewer-secrets` Variable Group에는 최소한 `OPENAI_BASE_URL`, `OPENAI_API_KEY`(비밀), `OPENAI_MODEL`을 등록합니다. SonarQube API 연동을 추가할 때만 별도 비밀 변수를 추가하세요. 각 업무 레포의 Build Service 계정에는 중앙 도구 레포 읽기 권한과 대상 레포 PR 스레드 생성 권한이 필요합니다.
+Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git을 사전 설치해야 합니다. `UsePythonVersion@0`는 self-hosted agent에서 Python을 내려받지 않으므로 공통 템플릿은 설치된 `python`을 사용합니다. `ai-reviewer-secrets` Variable Group에는 최소한 `OPENAI_BASE_URL`, `OPENAI_API_KEY`(비밀), `OPENAI_MODEL`을 등록합니다. SonarQube API 연동을 추가할 때만 별도 비밀 변수를 추가하세요. 각 업무 레포의 Build Service 계정에는 중앙 도구 레포 읽기 권한과 대상 레포 PR 스레드 생성 권한이 필요합니다.
 
 ## 환경 변수
 
@@ -90,10 +92,14 @@ Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상과 pip를
 - `OPENAI_BASE_URL`: OpenAI 호환 API의 `/v1`까지의 URL
 - `OPENAI_API_KEY`, `OPENAI_MODEL`: 모델 제공자 인증과 모델명
 - `MAX_CHANGED_FILES`, `MAX_FILE_CHARS`, `MAX_COMMITS`, `MAX_PROMPT_CHARS`: 모델 전송량 제한
+- `REPOSITORY_ROOT`: 코드 맥락을 조회할 체크아웃 디렉터리. 파이프라인 템플릿이 업무 레포 경로로 자동 설정합니다.
+- `MAX_CONTEXT_ROUNDS`: 컨텍스트 요청 반복 횟수. 기본값 `1`, `0`이면 기존 diff-only 방식이며 안전을 위해 최대 `3`회로 제한됩니다.
+- `MAX_CONTEXT_REQUESTS`, `MAX_CONTEXT_FILES`: 각 변경 묶음의 라운드별 모델 요청 수와 추가 파일 수 제한
+- `MAX_CONTEXT_CHARS`, `MAX_CONTEXT_FILE_CHARS`: 각 변경 묶음의 전체 및 파일별 추가 코드 맥락 크기 제한
 - `MAX_RETRIES`: API/응답 검증 재시도 횟수
 - `REVIEW_POLICY_PATH`: 기본값 `.ai-reviewer.yml`
 
-JSON 응답은 프롬프트로 요구하므로, `response_format`을 지원하지 않는 OpenAI 호환 서버에서도 동작합니다.
+컨텍스트 계획과 최종 결과 모두 JSON을 프롬프트로 요구하므로, function calling이나 `response_format`을 지원하지 않는 OpenAI 호환 서버에서도 동작합니다. 이 제한형 루프는 별도 LangChain 런타임 없이 기존 HTTP 클라이언트와 Pydantic 검증으로 실행됩니다.
 
 ## 검증
 

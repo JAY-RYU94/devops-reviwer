@@ -3,14 +3,16 @@ from __future__ import annotations
 from base64 import b64encode
 import json
 import re
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 import httpx
 from pydantic import ValidationError
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
 from .config import Settings
-from .review import ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, parse_review_result
+from .review import ContextRequest, ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, parse_context_requests, parse_review_result
+
+T = TypeVar("T")
 
 
 class AzureDevOpsClient:
@@ -43,23 +45,34 @@ class AzureDevOpsClient:
             for commit in commit_response.get("value", [])
         ]
         iterations = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/iterations")
-        iteration_id = iterations["value"][-1]["id"]
+        iteration = iterations["value"][-1]
+        iteration_id = iteration["id"]
+        comparison_base = iteration.get("commonRefCommit", {}).get("commitId")
+        if not comparison_base:
+            iteration = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/iterations/{iteration_id}")
+            comparison_base = iteration.get("commonRefCommit", {}).get("commitId")
+        if not comparison_base:
+            raise RuntimeError(f"PR {pr_id} iteration {iteration_id} has no common reference commit")
         changes = await self._get(
             f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/iterations/{iteration_id}/changes",
-            **{"$top": str(max_files)},
+            **{"$top": str(max_files), "$compareTo": "0"},
         )
         files: list[ChangedFile] = []
         for change in changes.get("changeEntries", []):
-            if change.get("changeType") == "delete":
-                continue
             item = change.get("item", {})
             path = item.get("path")
-            if not path or item.get("gitObjectType") != "blob":
+            object_type = item.get("gitObjectType")
+            if not path or (object_type and object_type != "blob"):
                 continue
-            after = await self._item_content(project, repository_id, path, source_commit)
-            before = await self._item_content(project, repository_id, path, target_commit, allow_missing=True)
+            change_types = {part.strip().lower() for part in change.get("changeType", "").split(",")}
+            is_deleted = "delete" in change_types
+            before_path = change.get("originalPath") or path
+            before = await self._item_content(project, repository_id, before_path, comparison_base, allow_missing=True)
+            after = None if is_deleted else await self._item_content(project, repository_id, path, source_commit, allow_missing=True)
             if after is not None and (before or "") != after:
                 files.append(ChangedFile(path, (before or "")[:max_chars], after[:max_chars]))
+            elif is_deleted and before is not None:
+                files.append(ChangedFile(path, before[:max_chars], "", is_deleted=True))
         return ReviewInput(
             pull_request=PullRequestContext(
                 pull_request_id=pr_id,
@@ -84,14 +97,27 @@ class AzureDevOpsClient:
         response.raise_for_status()
         return response.text
 
+    async def authenticated_user_id(self) -> str:
+        connection = await self._get("/_apis/connectionData", connectOptions="1")
+        user_id = connection.get("authenticatedUser", {}).get("id")
+        if not user_id:
+            raise RuntimeError("Azure DevOps connection data did not include an authenticated user id")
+        return user_id
+
     async def review_markers(self, project: str, repository_id: str, pr_id: int, source_commit: str) -> set[str]:
         threads = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/threads")
-        pattern = re.compile(r"ai-reviewer:([a-z0-9-]+):source-commit=" + re.escape(source_commit))
+        author_id = (await self.authenticated_user_id()).casefold()
+        pattern = re.compile(
+            r"<!--\s*ai-reviewer:([a-z0-9-]+):source-commit="
+            + re.escape(source_commit)
+            + r"\s*-->\s*$"
+        )
         return {
             match.group(1)
             for thread in threads.get("value", [])
             for comment in thread.get("comments", [])
-            for match in pattern.finditer(comment.get("content", ""))
+            if str(comment.get("author", {}).get("id", "")).casefold() == author_id
+            for match in pattern.finditer(comment.get("content") or "")
         }
 
     async def post_comment(self, project: str, repository_id: str, pr_id: int, content: str, *, file_path: str | None = None, line: int | None = None) -> None:
@@ -121,7 +147,7 @@ class OpenAICompatibleClient:
     async def close(self) -> None:
         await self.client.aclose()
 
-    async def review_result(self, prompt: str, known_paths: set[str]) -> ReviewResult:
+    async def _structured_result(self, prompt: str, parser: Callable[[str], T]) -> T:
         retry_errors = (httpx.HTTPError, json.JSONDecodeError, ValidationError)
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self.settings.max_retries),
@@ -130,12 +156,30 @@ class OpenAICompatibleClient:
             reraise=True,
         ):
             with attempt:
-                response = await self.client.post("/chat/completions", json={
-            "model": self.settings.openai_model,
-            "messages": [{"role": "system", "content": "You return valid JSON and no markdown."}, {"role": "user", "content": prompt}],
-            "temperature": 0.1,
-                })
+                response = await self.client.post(
+                    "/chat/completions",
+                    json={
+                        "model": self.settings.openai_model,
+                        "messages": [
+                            {"role": "system", "content": "You return valid JSON and no markdown."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.1,
+                    },
+                )
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
-                return parse_review_result(content, known_paths)
+                return parser(content)
         raise RuntimeError("Unreachable retry state")
+
+    async def context_requests(self, prompt: str, max_requests: int) -> list[ContextRequest]:
+        return await self._structured_result(
+            prompt,
+            lambda content: parse_context_requests(content, max_requests),
+        )
+
+    async def review_result(self, prompt: str, known_paths: set[str]) -> ReviewResult:
+        return await self._structured_result(
+            prompt,
+            lambda content: parse_review_result(content, known_paths),
+        )

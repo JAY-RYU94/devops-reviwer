@@ -10,8 +10,8 @@ from .clients import AzureDevOpsClient, OpenAICompatibleClient
 from .config import Settings
 from .comment_templates import ReviewCommentBuilder, finding_stage
 from .policy import ReviewPolicy
-from .review import build_review_batches, build_review_prompt, merge_review_results
 from .sanitization import SecretMasker
+from .workflow import review_with_codebase_context
 
 log = logging.getLogger(__name__)
 
@@ -34,20 +34,19 @@ async def review_pull_request(settings: Settings, project: str, repository_id: s
         review_input = SecretMasker().sanitize(review_input)
         source_commit = review_input.pull_request.source_commit
         markers = await azdo.review_markers(project, repository_id, pr_id, source_commit)
+        if "review-blocked" in markers:
+            log.error("PR %s source commit %s was already reviewed and blocked.", pr_id, source_commit)
+            return 1
         if "review-complete" in markers:
             log.info("PR %s source commit %s was already reviewed; skipping.", pr_id, source_commit)
             return 0
         if not review_input.files:
             log.info("PR %s has no reviewable changed text files; skipping.", pr_id)
             return 0
-        batches = build_review_batches(review_input, settings.max_prompt_chars)
-        results = [
-            await llm.review_result(build_review_prompt(batch), {file.path for file in batch.files})
-            for batch in batches
-        ]
-        result = merge_review_results(results)
+        result = await review_with_codebase_context(llm, review_input, settings, policy)
         result = replace(result, findings=policy.filter_findings(result.findings))
         comments = ReviewCommentBuilder()
+        changed_files = {file.path: file for file in review_input.files}
         if "summary" not in markers:
             await azdo.post_comment(project, repository_id, pr_id, comments.summary(review_input.pull_request, result, source_commit))
         for finding in result.findings:
@@ -59,12 +58,12 @@ async def review_pull_request(settings: Settings, project: str, repository_id: s
                 pr_id,
                 comments.inline_finding(finding, source_commit),
                 file_path=finding.file,
-                line=finding.line,
+                line=None if changed_files[finding.file].is_deleted else finding.line,
             )
-        # The completion marker is intentionally posted last, after all category comments.
-        await azdo.post_comment(project, repository_id, pr_id, comments.completion(source_commit))
-        log.info("PR %s reviewed; posted %d findings.", pr_id, len(result.findings))
         blocked = [finding for finding in result.findings if finding.severity in policy.blocking_severities]
+        # The outcome marker is intentionally posted last, after all finding comments.
+        await azdo.post_comment(project, repository_id, pr_id, comments.completion(source_commit, blocked=bool(blocked)))
+        log.info("PR %s reviewed; posted %d findings.", pr_id, len(result.findings))
         if blocked:
             log.error("PR %s has %d finding(s) that match blocking_severities.", pr_id, len(blocked))
             return 1

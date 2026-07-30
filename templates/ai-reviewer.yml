@@ -6,11 +6,17 @@ parameters:
     default: ai_reviewer
   - name: reviewerPath
     type: string
-    default: $(Build.SourcesDirectory)/ai_reviewer
+    default: $(Pipeline.Workspace)/s/ai_reviewer
+  - name: reviewerCheckoutPath
+    type: string
+    default: s/ai_reviewer
 
 steps:
   - checkout: self
+    path: s/application
+    fetchDepth: 0
   - checkout: ${{ parameters.reviewerRepositoryAlias }}
+    path: ${{ parameters.reviewerCheckoutPath }}
 
   - script: |
       python --version
@@ -18,6 +24,7 @@ steps:
       python -m pip install "${{ parameters.reviewerPath }}"
       ai-reviewer
     displayName: AI pull request review (Python 3.11+ required)
+    workingDirectory: $(Pipeline.Workspace)/s/application
     env:
       # Azure DevOps PR context. Do not replace these with a PAT in YAML.
       AZDO_COLLECTION_URL: $(System.CollectionUri)
@@ -29,3 +36,5 @@ steps:
       OPENAI_BASE_URL: $(OPENAI_BASE_URL)
       OPENAI_API_KEY: $(OPENAI_API_KEY)
       OPENAI_MODEL: $(OPENAI_MODEL)
+      REVIEW_POLICY_PATH: $(Pipeline.Workspace)/s/application/.ai-reviewer.yml
+      REPOSITORY_ROOT: $(Pipeline.Workspace)/s/application

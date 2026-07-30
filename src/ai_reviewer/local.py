@@ -12,8 +12,9 @@ from .clients import OpenAICompatibleClient
 from .comment_templates import ReviewCommentBuilder
 from .config import Settings
 from .policy import ReviewPolicy
-from .review import ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, build_review_batches, build_review_prompt, merge_review_results, parse_review_result
+from .review import ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, build_review_batches, parse_review_result
 from .sanitization import SecretMasker
+from .workflow import review_with_codebase_context
 
 
 def git(*args: str, allow_failure: bool = False) -> str:
@@ -26,13 +27,28 @@ def git(*args: str, allow_failure: bool = False) -> str:
 def git_review_input(base: str, head: str, title: str, description: str, max_files: int, max_chars: int, max_commits: int) -> ReviewInput:
     target_commit = git("merge-base", base, head).strip()
     source_commit = git("rev-parse", head).strip()
-    paths = git("diff", "--name-only", "--diff-filter=ACMR", target_commit, source_commit).splitlines()[:max_files]
+    changes = git(
+        "diff",
+        "--name-status",
+        "--find-renames",
+        "--diff-filter=ACMRD",
+        target_commit,
+        source_commit,
+    ).splitlines()[:max_files]
     files: list[ChangedFile] = []
-    for path in paths:
-        before = git("show", f"{target_commit}:{path}", allow_failure=True)[:max_chars]
-        after = git("show", f"{source_commit}:{path}", allow_failure=True)[:max_chars]
+    for change in changes:
+        fields = change.split("\t")
+        status = fields[0]
+        if status.startswith(("C", "R")):
+            before_path, path = fields[1:3]
+        else:
+            before_path = path = fields[1]
+        is_added = status.startswith("A")
+        is_deleted = status.startswith("D")
+        before = "" if is_added else git("show", f"{target_commit}:{before_path}", allow_failure=True)[:max_chars]
+        after = "" if is_deleted else git("show", f"{source_commit}:{path}", allow_failure=True)[:max_chars]
         if before != after:
-            files.append(ChangedFile(f"/{path.lstrip('/')}", before, after))
+            files.append(ChangedFile(f"/{path.lstrip('/')}", before, after, is_deleted=is_deleted))
     commits = []
     for line in git("log", f"--max-count={max_commits}", "--format=%H%x1f%an%x1f%s", f"{target_commit}..{source_commit}").splitlines():
         commit_id, author, message = line.split("\x1f", 2)
@@ -77,11 +93,7 @@ async def run_local(args: argparse.Namespace, settings: Settings) -> int:
             raise RuntimeError(f"Missing configuration: {', '.join(missing)}")
         llm = OpenAICompatibleClient(settings)
         try:
-            results = [
-                await llm.review_result(build_review_prompt(batch), {file.path for file in batch.files})
-                for batch in build_review_batches(review_input, settings.max_prompt_chars)
-            ]
-            result = merge_review_results(results)
+            result = await review_with_codebase_context(llm, review_input, settings, policy)
         finally:
             await llm.close()
     result = replace(result, findings=policy.filter_findings(result.findings))

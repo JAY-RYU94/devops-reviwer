@@ -21,4 +21,3 @@ extends:
   template: templates/ai-reviewer.yml@ai_reviewer
   parameters:
     reviewerRepositoryAlias: ai_reviewer
-    reviewerPath: $(Build.SourcesDirectory)/ai_reviewer
