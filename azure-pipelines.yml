@@ -12,7 +12,9 @@ steps:
   - script: |
       python -m pip install --upgrade pip
       python -m pip install .
-      ai-reviewer
+    displayName: Install AI pull request reviewer
+
+  - script: ai-reviewer
     displayName: AI pull request review
     env:
       AZDO_COLLECTION_URL: $(System.CollectionUri)

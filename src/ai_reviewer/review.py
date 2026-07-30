@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import difflib
+from hashlib import sha256
 import json
 from dataclasses import dataclass, field, replace
 
 from .schemas import ContextPlanPayload, ReviewResponsePayload
 
 CATEGORIES = ("issue", "security", "architecture", "performance")
+PROMPT_VERSION = "codebase-context-v2"
 CATEGORY_LABELS = {
     "issue": "일반 이슈",
     "security": "보안 리뷰",
@@ -21,6 +23,7 @@ class ChangedFile:
     before: str
     after: str
     is_deleted: bool = False
+    previous_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,14 +95,23 @@ class ReviewResult:
 
 
 def unified_diff(file: ChangedFile) -> str:
-    return "".join(
+    previous_path = file.previous_path or file.path
+    diff = "".join(
         difflib.unified_diff(
             file.before.splitlines(keepends=True),
             file.after.splitlines(keepends=True),
-            fromfile=f"a{file.path}",
+            fromfile=f"a{previous_path}",
             tofile=f"b{file.path}",
         )
     )
+    if not file.previous_path:
+        return diff
+    rename_metadata = (
+        f"diff --git a{file.previous_path} b{file.path}\n"
+        f"rename from {file.previous_path.lstrip('/')}\n"
+        f"rename to {file.path.lstrip('/')}\n"
+    )
+    return rename_metadata + diff
 
 
 def _review_material(review_input: ReviewInput) -> tuple[str, str]:
@@ -265,5 +277,10 @@ def merge_review_results(results: list[ReviewResult]) -> ReviewResult:
     )
 
 
-def review_marker(stage: str, source_commit: str) -> str:
-    return f"<!-- ai-reviewer:{stage}:source-commit={source_commit} -->"
+def build_review_id(source_commit: str, target_commit: str, policy_fingerprint: str, model: str) -> str:
+    value = "|".join((source_commit, target_commit, policy_fingerprint, model, PROMPT_VERSION))
+    return sha256(value.encode()).hexdigest()[:32]
+
+
+def review_marker(stage: str, review_id: str) -> str:
+    return f"<!-- ai-reviewer:{stage}:review-id={review_id} -->"

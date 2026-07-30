@@ -3,7 +3,10 @@ from __future__ import annotations
 from dataclasses import replace
 from fnmatch import fnmatch
 from pathlib import Path
+import re
 import subprocess
+import tempfile
+import time
 
 from .policy import ReviewPolicy
 from .review import CodeContext, ContextRequest
@@ -19,6 +22,39 @@ class RepositoryContextCollector:
 
     max_tracked_files = 100_000
     max_scan_bytes = 512_000
+    max_git_output_bytes = 16_000_000
+    sensitive_path_patterns = (
+        ".env",
+        ".env.*",
+        "**/.env",
+        "**/.env.*",
+        "*credential*",
+        "**/*credential*",
+        "*secret*",
+        "**/*secret*",
+        "*.pem",
+        "**/*.pem",
+        "*.key",
+        "**/*.key",
+        "*.p12",
+        "**/*.p12",
+        "*.pfx",
+        "**/*.pfx",
+        "*.jks",
+        "**/*.jks",
+        "*.tfstate",
+        "**/*.tfstate",
+        "*.tfstate.*",
+        "**/*.tfstate.*",
+        ".npmrc",
+        "**/.npmrc",
+        ".pypirc",
+        "**/.pypirc",
+        ".netrc",
+        "**/.netrc",
+        "kubeconfig",
+        "**/kubeconfig",
+    )
 
     def __init__(
         self,
@@ -28,12 +64,16 @@ class RepositoryContextCollector:
         *,
         max_files: int,
         max_file_chars: int,
+        git_timeout_seconds: int = 10,
     ):
         self.root = Path(repository_root).resolve()
+        if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", revision):
+            raise RepositoryContextError("source revision must be a full Git object id")
         self.revision = revision
         self.policy = policy
         self.max_files = max(0, max_files)
         self.max_file_chars = max(0, max_file_chars)
+        self.git_timeout_seconds = min(max(git_timeout_seconds, 1), 30)
         self.masker = SecretMasker()
         self._paths: list[str] | None = None
         self._emitted: set[tuple[str, int, int]] = set()
@@ -42,18 +82,51 @@ class RepositoryContextCollector:
     def _git(self, *args: str) -> subprocess.CompletedProcess[bytes]:
         if not self.root.is_dir():
             raise RepositoryContextError(f"repository root does not exist: {self.root}")
-        return subprocess.run(
-            ["git", *args],
-            cwd=self.root,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        command = ["git", *args]
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(
+                command,
+                cwd=self.root,
+                stdout=output,
+                stderr=errors,
+            )
+            deadline = time.monotonic() + self.git_timeout_seconds
+            while process.poll() is None:
+                if output.tell() + errors.tell() > self.max_git_output_bytes:
+                    process.kill()
+                    process.wait()
+                    raise RepositoryContextError("Git context command exceeded the output limit")
+                if time.monotonic() >= deadline:
+                    process.kill()
+                    process.wait()
+                    raise RepositoryContextError(
+                        f"Git context command exceeded {self.git_timeout_seconds}s"
+                    )
+                time.sleep(0.02)
+            output_size = output.tell()
+            error_size = errors.tell()
+            output.seek(0)
+            stdout = output.read(self.max_git_output_bytes + 1)
+            errors.seek(0)
+            stderr = errors.read(64_001)
+        if output_size + error_size > self.max_git_output_bytes:
+            return subprocess.CompletedProcess(
+                command,
+                1,
+                b"",
+                b"Git context command exceeded the output limit",
+            )
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     @staticmethod
     def _safe_tracked_path(path: str) -> bool:
         candidate = Path(path)
         return bool(path) and not candidate.is_absolute() and ".." not in candidate.parts and ".git" not in candidate.parts
+
+    @classmethod
+    def _sensitive_tracked_path(cls, path: str) -> bool:
+        normalized = path.casefold().lstrip("/")
+        return any(fnmatch(normalized, pattern) for pattern in cls.sensitive_path_patterns)
 
     def _tracked_paths(self) -> list[str]:
         if self._paths is not None:
@@ -66,7 +139,9 @@ class RepositoryContextCollector:
         self._paths = [
             path
             for path in paths[: self.max_tracked_files]
-            if self._safe_tracked_path(path) and self.policy.accepts_file(f"/{path}")
+            if self._safe_tracked_path(path)
+            and not self._sensitive_tracked_path(path)
+            and self.policy.accepts_context_file(f"/{path}")
         ]
         return self._paths
 
@@ -126,11 +201,12 @@ class RepositoryContextCollector:
         content = self._read_text(path)
         if content is None:
             return None
-        clipped = content[: self.max_file_chars]
-        lines = clipped.splitlines()
+        lines = content.splitlines()
         if not lines:
             return None
-        return CodeContext(f"/{path}", 1, len(lines), self._numbered(lines, 1), reason)
+        numbered = self._numbered(lines, 1)[: self.max_file_chars]
+        included_lines = numbered.count("\n") + 1
+        return CodeContext(f"/{path}", 1, included_lines, numbered, reason)
 
     def _symbol_context(self, path: str, query: str, reason: str) -> CodeContext | None:
         content = self._read_text(path)

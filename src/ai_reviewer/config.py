@@ -24,6 +24,8 @@ class Settings:
     max_context_files: int = 12
     max_context_chars: int = 20_000
     max_context_file_chars: int = 6_000
+    context_git_timeout_seconds: int = 10
+    max_context_total_seconds: int = 60
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -46,6 +48,8 @@ class Settings:
             max_context_files=int(os.environ.get("MAX_CONTEXT_FILES", "12")),
             max_context_chars=int(os.environ.get("MAX_CONTEXT_CHARS", "20000")),
             max_context_file_chars=int(os.environ.get("MAX_CONTEXT_FILE_CHARS", "6000")),
+            context_git_timeout_seconds=int(os.environ.get("CONTEXT_GIT_TIMEOUT_SECONDS", "10")),
+            max_context_total_seconds=int(os.environ.get("MAX_CONTEXT_TOTAL_SECONDS", "60")),
         )
 
     def missing(self) -> list[str]:

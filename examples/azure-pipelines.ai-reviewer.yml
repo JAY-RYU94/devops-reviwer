@@ -19,5 +19,3 @@ pool:
 
 extends:
   template: templates/ai-reviewer.yml@ai_reviewer
-  parameters:
-    reviewerRepositoryAlias: ai_reviewer

@@ -8,7 +8,7 @@ from .review import CATEGORY_LABELS, Finding, PullRequestContext, ReviewResult, 
 
 
 class CommentTemplate(Protocol):
-    def render(self, source_commit: str) -> str: ...
+    def render(self, source_commit: str, review_id: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -16,7 +16,7 @@ class SummaryTemplate:
     pr: PullRequestContext
     summary: ReviewSummary
 
-    def render(self, source_commit: str) -> str:
+    def render(self, source_commit: str, review_id: str) -> str:
         changes = "\n".join(f"- {item}" for item in self.summary.key_changes) or "- 변경 요약 없음"
         return f"""## AI 리뷰 요약
 
@@ -33,7 +33,7 @@ class SummaryTemplate:
 - 판단: {self.summary.overview}
 - 권장 조치: {self.summary.recommended_action}
 
-{review_marker('summary', source_commit)}"""
+{review_marker('summary', review_id)}"""
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class CategoryTemplate:
     category: str
     findings: list[Finding]
 
-    def render(self, source_commit: str) -> str:
+    def render(self, source_commit: str, review_id: str) -> str:
         criteria = {
             "issue": "정확성, 예외 처리, 신뢰성",
             "security": "인증·인가, 입력 검증, 비밀·개인정보 노출",
@@ -58,7 +58,7 @@ class CategoryTemplate:
 - 영향: {finding.impact}
 - 권장 조치: {finding.recommendation}"""
             )
-        rows.append(review_marker(self.category, source_commit))
+        rows.append(review_marker(self.category, review_id))
         return "\n\n".join(rows)
 
 
@@ -71,7 +71,7 @@ def finding_stage(finding: Finding) -> str:
 class InlineFindingTemplate:
     finding: Finding
 
-    def render(self, source_commit: str) -> str:
+    def render(self, source_commit: str, review_id: str) -> str:
         finding = self.finding
         location = f"`{finding.file}:{finding.line}`" if finding.line else f"`{finding.file}`"
         return f"""## AI {CATEGORY_LABELS[finding.category]}
@@ -84,17 +84,17 @@ class InlineFindingTemplate:
 - 영향: {finding.impact}
 - 권장 조치: {finding.recommendation}
 
-{review_marker(finding_stage(finding), source_commit)}"""
+{review_marker(finding_stage(finding), review_id)}"""
 
 
 @dataclass(frozen=True)
 class CompletionTemplate:
     blocked: bool = False
 
-    def render(self, source_commit: str) -> str:
+    def render(self, source_commit: str, review_id: str) -> str:
         if self.blocked:
-            return f"AI 리뷰에서 병합 차단 항목을 확인했습니다.\n\n{review_marker('review-blocked', source_commit)}"
-        return f"AI 리뷰를 완료했습니다.\n\n{review_marker('review-complete', source_commit)}"
+            return f"AI 리뷰에서 병합 차단 항목을 확인했습니다.\n\n{review_marker('review-blocked', review_id)}"
+        return f"AI 리뷰를 완료했습니다.\n\n{review_marker('review-complete', review_id)}"
 
 
 class ReviewCommentTemplateFactory:
@@ -121,14 +121,14 @@ class ReviewCommentBuilder:
     def __init__(self, factory: ReviewCommentTemplateFactory | None = None):
         self.factory = factory or ReviewCommentTemplateFactory()
 
-    def summary(self, pr: PullRequestContext, result: ReviewResult, source_commit: str) -> str:
-        return self.factory.create_summary(pr, result.summary).render(source_commit)
+    def summary(self, pr: PullRequestContext, result: ReviewResult, source_commit: str, review_id: str) -> str:
+        return self.factory.create_summary(pr, result.summary).render(source_commit, review_id)
 
-    def category(self, category: str, findings: list[Finding], source_commit: str) -> str:
-        return self.factory.create_category(category, findings).render(source_commit)
+    def category(self, category: str, findings: list[Finding], source_commit: str, review_id: str) -> str:
+        return self.factory.create_category(category, findings).render(source_commit, review_id)
 
-    def completion(self, source_commit: str, *, blocked: bool = False) -> str:
-        return self.factory.create_completion(blocked).render(source_commit)
+    def completion(self, source_commit: str, review_id: str, *, blocked: bool = False) -> str:
+        return self.factory.create_completion(blocked).render(source_commit, review_id)
 
-    def inline_finding(self, finding: Finding, source_commit: str) -> str:
-        return self.factory.create_inline_finding(finding).render(source_commit)
+    def inline_finding(self, finding: Finding, source_commit: str, review_id: str) -> str:
+        return self.factory.create_inline_finding(finding).render(source_commit, review_id)

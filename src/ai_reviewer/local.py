@@ -12,7 +12,7 @@ from .clients import OpenAICompatibleClient
 from .comment_templates import ReviewCommentBuilder
 from .config import Settings
 from .policy import ReviewPolicy
-from .review import ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, build_review_batches, parse_review_result
+from .review import ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, build_review_batches, build_review_id, parse_review_result
 from .sanitization import SecretMasker
 from .workflow import review_with_codebase_context
 
@@ -45,10 +45,19 @@ def git_review_input(base: str, head: str, title: str, description: str, max_fil
             before_path = path = fields[1]
         is_added = status.startswith("A")
         is_deleted = status.startswith("D")
+        previous_path = f"/{before_path.lstrip('/')}" if before_path != path else None
         before = "" if is_added else git("show", f"{target_commit}:{before_path}", allow_failure=True)[:max_chars]
         after = "" if is_deleted else git("show", f"{source_commit}:{path}", allow_failure=True)[:max_chars]
-        if before != after:
-            files.append(ChangedFile(f"/{path.lstrip('/')}", before, after, is_deleted=is_deleted))
+        if before != after or previous_path:
+            files.append(
+                ChangedFile(
+                    f"/{path.lstrip('/')}",
+                    before,
+                    after,
+                    is_deleted=is_deleted,
+                    previous_path=previous_path,
+                )
+            )
     commits = []
     for line in git("log", f"--max-count={max_commits}", "--format=%H%x1f%an%x1f%s", f"{target_commit}..{source_commit}").splitlines():
         commit_id, author, message = line.split("\x1f", 2)
@@ -68,11 +77,11 @@ def git_review_input(base: str, head: str, title: str, description: str, max_fil
     )
 
 
-def markdown_report(review_input: ReviewInput, result: ReviewResult) -> str:
+def markdown_report(review_input: ReviewInput, result: ReviewResult, review_id: str) -> str:
     builder = ReviewCommentBuilder()
     source_commit = review_input.pull_request.source_commit
-    parts = [builder.summary(review_input.pull_request, result, source_commit)]
-    parts.extend(builder.inline_finding(finding, source_commit) for finding in result.findings)
+    parts = [builder.summary(review_input.pull_request, result, source_commit, review_id)]
+    parts.extend(builder.inline_finding(finding, source_commit, review_id) for finding in result.findings)
     return "\n\n---\n\n".join(parts)
 
 
@@ -97,7 +106,18 @@ async def run_local(args: argparse.Namespace, settings: Settings) -> int:
         finally:
             await llm.close()
     result = replace(result, findings=policy.filter_findings(result.findings))
-    output = json.dumps(asdict(result), ensure_ascii=False, indent=2) if args.format == "json" else markdown_report(review_input, result)
+    result = SecretMasker().sanitize_result(result)
+    review_id = build_review_id(
+        review_input.pull_request.source_commit,
+        review_input.pull_request.target_commit,
+        policy.fingerprint(),
+        settings.openai_model,
+    )
+    output = (
+        json.dumps(asdict(result), ensure_ascii=False, indent=2)
+        if args.format == "json"
+        else markdown_report(review_input, result, review_id)
+    )
     if args.output:
         Path(args.output).write_text(output + "\n", encoding="utf-8")
     else:

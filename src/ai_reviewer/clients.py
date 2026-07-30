@@ -67,10 +67,18 @@ class AzureDevOpsClient:
             change_types = {part.strip().lower() for part in change.get("changeType", "").split(",")}
             is_deleted = "delete" in change_types
             before_path = change.get("originalPath") or path
+            previous_path = before_path if before_path != path else None
             before = await self._item_content(project, repository_id, before_path, comparison_base, allow_missing=True)
             after = None if is_deleted else await self._item_content(project, repository_id, path, source_commit, allow_missing=True)
-            if after is not None and (before or "") != after:
-                files.append(ChangedFile(path, (before or "")[:max_chars], after[:max_chars]))
+            if after is not None and ((before or "") != after or previous_path):
+                files.append(
+                    ChangedFile(
+                        path,
+                        (before or "")[:max_chars],
+                        after[:max_chars],
+                        previous_path=previous_path,
+                    )
+                )
             elif is_deleted and before is not None:
                 files.append(ChangedFile(path, before[:max_chars], "", is_deleted=True))
         return ReviewInput(
@@ -97,6 +105,9 @@ class AzureDevOpsClient:
         response.raise_for_status()
         return response.text
 
+    async def fetch_repository_file(self, project: str, repository_id: str, path: str, commit: str) -> str | None:
+        return await self._item_content(project, repository_id, path, commit, allow_missing=True)
+
     async def authenticated_user_id(self) -> str:
         connection = await self._get("/_apis/connectionData", connectOptions="1")
         user_id = connection.get("authenticatedUser", {}).get("id")
@@ -104,12 +115,12 @@ class AzureDevOpsClient:
             raise RuntimeError("Azure DevOps connection data did not include an authenticated user id")
         return user_id
 
-    async def review_markers(self, project: str, repository_id: str, pr_id: int, source_commit: str) -> set[str]:
+    async def review_markers(self, project: str, repository_id: str, pr_id: int, review_id: str) -> set[str]:
         threads = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/threads")
         author_id = (await self.authenticated_user_id()).casefold()
         pattern = re.compile(
-            r"<!--\s*ai-reviewer:([a-z0-9-]+):source-commit="
-            + re.escape(source_commit)
+            r"<!--\s*ai-reviewer:([a-z0-9-]+):review-id="
+            + re.escape(review_id)
             + r"\s*-->\s*$"
         )
         return {
@@ -148,6 +159,10 @@ class OpenAICompatibleClient:
         await self.client.aclose()
 
     async def _structured_result(self, prompt: str, parser: Callable[[str], T]) -> T:
+        if len(prompt) > self.settings.max_prompt_chars:
+            raise RuntimeError(
+                f"model prompt has {len(prompt)} characters; limit is {self.settings.max_prompt_chars}"
+            )
         retry_errors = (httpx.HTTPError, json.JSONDecodeError, ValidationError)
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self.settings.max_retries),
