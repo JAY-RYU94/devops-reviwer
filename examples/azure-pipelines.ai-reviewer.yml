@@ -11,8 +11,8 @@ resources:
       ref: refs/tags/v0.1.0
 
 variables:
-  # Create this Variable Group in Azure DevOps. OPENAI_API_KEY must be secret.
-  - group: ai-reviewer-secrets
+  OPENAI_BASE_URL: https://test.com/Test/gpt55
+  OPENAI_MODEL: gpt55
 
 pool:
   name: Self-Hosted

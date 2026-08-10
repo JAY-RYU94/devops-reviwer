@@ -50,6 +50,7 @@ class ReviewInput:
     pull_request: PullRequestContext
     files: list[ChangedFile]
     coding_rules: list[str] = field(default_factory=list)
+    ai_user: str | None = None
 
 
 @dataclass(frozen=True)

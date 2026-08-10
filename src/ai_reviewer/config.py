@@ -9,7 +9,6 @@ class Settings:
     azdo_collection_url: str
     azdo_pat: str
     openai_base_url: str
-    openai_api_key: str
     openai_model: str
     webhook_token: str | None
     max_changed_files: int
@@ -32,9 +31,8 @@ class Settings:
         return cls(
             azdo_collection_url=os.environ.get("AZDO_COLLECTION_URL", os.environ.get("SYSTEM_COLLECTIONURI", "")).rstrip("/"),
             azdo_pat=os.environ.get("AZDO_PAT", os.environ.get("SYSTEM_ACCESSTOKEN", "")),
-            openai_base_url=os.environ.get("OPENAI_BASE_URL", "").rstrip("/"),
-            openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
-            openai_model=os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
+            openai_base_url=os.environ.get("OPENAI_BASE_URL", "https://test.com/Test/gpt55").rstrip("/"),
+            openai_model=os.environ.get("OPENAI_MODEL", "gpt55"),
             webhook_token=os.environ.get("WEBHOOK_TOKEN") or None,
             max_changed_files=int(os.environ.get("MAX_CHANGED_FILES", "20")),
             max_file_chars=int(os.environ.get("MAX_FILE_CHARS", "12000")),
@@ -57,13 +55,11 @@ class Settings:
             "AZDO_COLLECTION_URL": self.azdo_collection_url,
             "AZDO_PAT": self.azdo_pat,
             "OPENAI_BASE_URL": self.openai_base_url,
-            "OPENAI_API_KEY": self.openai_api_key,
         }
         return [name for name, value in required.items() if not value]
 
     def missing_llm(self) -> list[str]:
         required = {
             "OPENAI_BASE_URL": self.openai_base_url,
-            "OPENAI_API_KEY": self.openai_api_key,
         }
         return [name for name, value in required.items() if not value]

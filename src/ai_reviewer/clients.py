@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from base64 import b64encode
 import json
 import re
 from typing import Any, Callable, TypeVar
 
 import httpx
+from openai import APIError, OpenAI
 from pydantic import ValidationError
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
@@ -13,6 +15,19 @@ from .config import Settings
 from .review import ContextRequest, ChangedFile, CommitContext, PullRequestContext, ReviewInput, ReviewResult, parse_context_requests, parse_review_result
 
 T = TypeVar("T")
+
+_PROFILE_USER_PATTERN = re.compile(r"(?:^|[\\/])([0-9]{1,64})$")
+
+
+def extract_profile_user(profile: str) -> str:
+    """Extract the numeric account portion from an Azure DevOps profile name."""
+    match = _PROFILE_USER_PATTERN.search((profile or "").strip())
+    if not match:
+        raise ValueError(
+            "Azure DevOps profile must be a numeric account or end with "
+            "a numeric account, for example ASIA\\250213"
+        )
+    return match.group(1)
 
 
 class AzureDevOpsClient:
@@ -33,6 +48,14 @@ class AzureDevOpsClient:
 
     async def fetch_review_input(self, project: str, repository_id: str, pr_id: int, max_files: int, max_chars: int, max_commits: int) -> ReviewInput:
         pr = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}")
+        created_by = pr.get("createdBy") or {}
+        creator_profile = created_by.get("uniqueName") or created_by.get("directoryAlias") or ""
+        try:
+            ai_user = extract_profile_user(str(creator_profile))
+        except ValueError as error:
+            raise RuntimeError(
+                f"PR {pr_id} creator profile does not contain a numeric account id"
+            ) from error
         source_commit = pr["lastMergeSourceCommit"]["commitId"]
         target_commit = pr["lastMergeTargetCommit"]["commitId"]
         commit_response = await self._get(f"/{project}/_apis/git/repositories/{repository_id}/pullRequests/{pr_id}/commits", **{"$top": str(max_commits)})
@@ -93,6 +116,7 @@ class AzureDevOpsClient:
                 commits=commits,
             ),
             files=files,
+            ai_user=ai_user,
         )
 
     async def _item_content(self, project: str, repository_id: str, path: str, commit: str, allow_missing: bool = False) -> str | None:
@@ -148,22 +172,28 @@ class AzureDevOpsClient:
 
 
 class OpenAICompatibleClient:
-    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
+    def __init__(self, settings: Settings, user: str, client: OpenAI | None = None):
         self.settings = settings
-        self.client = client or httpx.AsyncClient(
-            base_url=settings.openai_base_url,
-            headers={"Authorization": f"Bearer {settings.openai_api_key}"}, timeout=90,
-        )
+        self.user = user
+        if client is None:
+            http_client_without_ssl_verify = httpx.Client(verify=False, timeout=90)
+            client = OpenAI(
+                http_client=http_client_without_ssl_verify,
+                base_url=settings.openai_base_url,
+                api_key="",
+                max_retries=0,
+            )
+        self.client = client
 
     async def close(self) -> None:
-        await self.client.aclose()
+        await asyncio.to_thread(self.client.close)
 
     async def _structured_result(self, prompt: str, parser: Callable[[str], T]) -> T:
         if len(prompt) > self.settings.max_prompt_chars:
             raise RuntimeError(
                 f"model prompt has {len(prompt)} characters; limit is {self.settings.max_prompt_chars}"
             )
-        retry_errors = (httpx.HTTPError, json.JSONDecodeError, ValidationError)
+        retry_errors = (APIError, json.JSONDecodeError, ValidationError)
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self.settings.max_retries),
             wait=wait_exponential_jitter(initial=1, max=8),
@@ -171,19 +201,19 @@ class OpenAICompatibleClient:
             reraise=True,
         ):
             with attempt:
-                response = await self.client.post(
-                    "/chat/completions",
-                    json={
-                        "model": self.settings.openai_model,
-                        "messages": [
-                            {"role": "system", "content": "You return valid JSON and no markdown."},
-                            {"role": "user", "content": prompt},
-                        ],
-                        "temperature": 0.1,
-                    },
+                response = await asyncio.to_thread(
+                    self.client.chat.completions.create,
+                    model=self.settings.openai_model,
+                    messages=[
+                        {"role": "system", "content": "You return valid JSON and no markdown."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.1,
+                    user=self.user,
                 )
-                response.raise_for_status()
-                content = response.json()["choices"][0]["message"]["content"]
+                content = response.choices[0].message.content
+                if content is None:
+                    raise json.JSONDecodeError("model returned empty content", "", 0)
                 return parser(content)
         raise RuntimeError("Unreachable retry state")
 

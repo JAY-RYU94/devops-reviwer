@@ -27,7 +27,7 @@ def parser() -> argparse.ArgumentParser:
 
 async def review_pull_request(settings: Settings, project: str, repository_id: str, pr_id: int) -> int:
     azdo = AzureDevOpsClient(settings)
-    llm = OpenAICompatibleClient(settings)
+    llm: OpenAICompatibleClient | None = None
     try:
         review_input = await azdo.fetch_review_input(project, repository_id, pr_id, settings.max_changed_files, settings.max_file_chars, settings.max_commits)
         policy_path = ReviewPolicy.repository_path(settings.review_policy_path, settings.repository_root)
@@ -57,6 +57,9 @@ async def review_pull_request(settings: Settings, project: str, repository_id: s
         if not review_input.files:
             log.info("PR %s has no reviewable changed text files; skipping.", pr_id)
             return 0
+        if not review_input.ai_user:
+            raise RuntimeError(f"PR {pr_id} does not have an AI request user")
+        llm = OpenAICompatibleClient(settings, review_input.ai_user)
         result = await review_with_codebase_context(llm, review_input, settings, policy)
         result = replace(result, findings=policy.filter_findings(result.findings))
         result = SecretMasker().sanitize_result(result)
@@ -84,7 +87,10 @@ async def review_pull_request(settings: Settings, project: str, repository_id: s
             return 1
         return 0
     finally:
-        await asyncio.gather(azdo.close(), llm.close())
+        clients = [azdo.close()]
+        if llm is not None:
+            clients.append(llm.close())
+        await asyncio.gather(*clients)
 
 
 def main() -> None:

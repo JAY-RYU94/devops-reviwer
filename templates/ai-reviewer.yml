@@ -23,9 +23,8 @@ steps:
       AZDO_PROJECT: $(System.TeamProject)
       AZDO_REPOSITORY_ID: $(Build.Repository.ID)
       AZDO_PULL_REQUEST_ID: $(System.PullRequest.PullRequestId)
-      # Define these as secret/protected pipeline variables or a Variable Group.
+      # Define these as pipeline variables or a Variable Group.
       OPENAI_BASE_URL: $(OPENAI_BASE_URL)
-      OPENAI_API_KEY: $(OPENAI_API_KEY)
       OPENAI_MODEL: $(OPENAI_MODEL)
       REVIEW_POLICY_PATH: $(Pipeline.Workspace)/s/application/.ai-reviewer.yml
       REPOSITORY_ROOT: $(Pipeline.Workspace)/s/application

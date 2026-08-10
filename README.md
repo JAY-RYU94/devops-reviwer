@@ -8,7 +8,8 @@ Azure DevOps Server의 **PR Build Validation** 파이프라인에서 실행되�
 Azure DevOps Branch Policy (Build Validation)
   -> Azure Pipelines agent
   -> ai-reviewer CLI
-  -> Azure DevOps REST API: PR 변경 파일 조회
+  -> Azure DevOps REST API: PR 변경 파일 및 작성자 프로필 조회
+  -> createdBy.uniqueName의 계정 부분 추출 (ASIA\250213 -> 250213)
   -> OpenAI-compatible /chat/completions: 필요한 코드 맥락 계획
   -> 체크아웃된 Git 소스 커밋: 경로·심볼 맥락 수집
   -> OpenAI-compatible /chat/completions: 최종 리뷰
@@ -35,16 +36,31 @@ ai-reviewer-evaluate --predictions evaluation-output.jsonl
 
 ## 빠른 시작
 
-Python 3.11 이상과 Git이 필요합니다.
+Python 3.11 이상과 Git만 준비한 뒤 아래 명령을 실행합니다.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e '.[dev]'
-cp .env.example .env
-set -a; source .env; set +a
-pytest
+make setup
+make test
+make local-fixture BASE=HEAD~1
 ```
+
+`make setup`은 `.venv` 생성, 패키지 설치, `.env.example`을 복사한 `.env` 생성을 한 번에 처리합니다. 기존 `.env`가 있으면 덮어쓰지 않습니다. `make local-fixture`는 AI 서버를 호출하지 않고 `local-review.md`를 생성하므로 설치 상태를 바로 확인할 수 있습니다.
+
+기본 설정은 이미 다음과 같이 들어 있습니다.
+
+```dotenv
+OPENAI_BASE_URL=https://test.com/Test/gpt55
+OPENAI_MODEL=gpt55
+AI_REQUEST_USER='ASIA\250213'
+```
+
+실제 로컬 AI 리뷰는 비교 기준만 지정하면 됩니다.
+
+```bash
+make local-review BASE=main
+```
+
+다른 head나 출력 파일을 쓰려면 `HEAD_REF=feature/my-branch`, `OUTPUT=review.md`를 함께 전달합니다. 사용 가능한 명령은 `make help`로 확인할 수 있습니다.
 
 직접 실행 시 PR 식별자를 전달합니다.
 
@@ -59,20 +75,21 @@ ai-reviewer --project MyProject --repository-id <repository-guid> --pull-request
 로컬 Git 비교를 사용하면 Azure DevOps 조회와 PR 댓글 게시 없이, 동일한 정책·마스킹·프롬프트·결과 포맷으로 리뷰를 검증할 수 있습니다.
 
 ```bash
-ai-reviewer-local \
-  --base main \
-  --head HEAD \
-  --title "로그인 오류 처리 개선" \
-  --description "오류 응답을 추가하는 변경" \
-  --output local-review.md
+make local-fixture BASE=main HEAD_REF=HEAD OUTPUT=local-review.md
 ```
 
-실제 모델을 호출하려면 `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`만 필요합니다. Azure DevOps URL·PAT는 필요하지 않습니다. 모델 호출 없이 포맷·정책·마스킹을 테스트하려면 [예제 응답](evaluations/local-response.example.json)처럼 검증된 모델 응답 JSON을 `--response-file fixture-response.json`으로 지정합니다. `--format json`은 자동화된 비교와 평가에 적합합니다.
+실제 모델을 호출하려면 `OPENAI_BASE_URL`, `OPENAI_MODEL`과 아래의 로컬 사용자 값이 필요합니다. Azure DevOps URL·PAT와 OpenAI API key는 필요하지 않습니다. 모델 호출 없이 포맷·정책·마스킹을 테스트하려면 [예제 응답](evaluations/local-response.example.json)처럼 검증된 모델 응답 JSON을 `--response-file fixture-response.json`으로 지정합니다. `--format json`은 자동화된 비교와 평가에 적합합니다.
+
+실제 모델을 호출하는 로컬 실행에는 운영과 동일한 AI `user` 값을 재현하도록 `--user` 또는 `AI_REQUEST_USER`도 지정합니다. 전체 Azure 프로필과 숫자 계정 모두 받을 수 있으며, 요청 본문에는 숫자 계정만 들어갑니다.
+
+```bash
+make local-review BASE=main HEAD_REF=HEAD OUTPUT=local-review.md
+```
 
 ## 권장 구성: PR Build Validation
 
 1. 리포지토리에 포함된 `azure-pipelines.yml`로 YAML 파이프라인을 만듭니다. 에이전트는 Azure DevOps Server와 OpenAI 호환 API에 네트워크 연결 가능한 self-hosted agent를 권장합니다.
-2. 파이프라인 변수 `OPENAI_BASE_URL`, `OPENAI_MODEL`을 설정하고, `OPENAI_API_KEY`는 비밀 변수로 만듭니다.
+2. `azure-pipelines.yml`과 공통 호출 예제에는 `OPENAI_BASE_URL=https://test.com/Test/gpt55`, `OPENAI_MODEL=gpt55`가 기본 설정되어 있습니다. 다른 값을 쓸 때만 YAML 변수나 파이프라인 UI에서 덮어씁니다. API key는 사용하지 않습니다.
 3. 대상 브랜치(예: `main`)의 **Repos → Branches → Branch policies → Build validation**에 이 파이프라인을 추가합니다. 도입 초기에는 Optional로 운영해 모델/API 장애가 병합을 막지 않게 하고, 결과 품질과 장애 대응 기준이 잡힌 뒤 Required로 바꾸는 것을 권장합니다. Azure Repos Git의 PR 실행은 YAML `pr:`가 아니라 이 정책이 담당합니다. 업무 레포의 호출 YAML이 PR에서 중앙 reviewer resource를 다른 저장소로 바꾸지 못하도록 Azure DevOps의 required template 또는 동등한 보호 정책도 적용하세요.
 4. 빌드 job에서 **Allow scripts to access the OAuth token**을 켭니다. `System.AccessToken`은 YAML에서 명시적으로 환경 변수에 매핑되어야 하며, 현재 YAML이 이를 처리합니다.
 5. 빌드 서비스 계정에 대상 리포지토리의 Code 읽기와 Pull Request Threads 생성 권한을 부여합니다. 권한 정책상 OAuth 토큰 사용이 어렵다면 `AZDO_PAT` 비밀 변수를 사용해도 됩니다.
@@ -81,7 +98,7 @@ ai-reviewer-local \
 
 Reviewer 코드를 각 레포에 복사하지 않습니다. 중앙 도구 레포의 [공통 템플릿](templates/ai-reviewer.yml)을 버전 태그로 고정해 참조합니다. 업무 레포에는 [호출 예제](examples/azure-pipelines.ai-reviewer.yml)처럼 짧은 YAML만 추가한 뒤, 대상 브랜치에 Build Validation 정책을 연결합니다. 공통 템플릿은 checkout·설치 경로를 고정하고 설치 단계에는 비밀 변수를 주입하지 않습니다. 업무 레포를 `s/application`, reviewer를 `s/ai_reviewer`에 checkout하며, 업무 레포의 target commit에 있는 `.ai-reviewer.yml`을 정책으로 사용합니다. 코드 맥락을 source commit 기준으로 읽을 수 있도록 업무 레포는 전체 Git 이력을 checkout합니다.
 
-Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git을 사전 설치해야 합니다. `UsePythonVersion@0`는 self-hosted agent에서 Python을 내려받지 않으므로 공통 템플릿은 설치된 `python`을 사용합니다. `ai-reviewer-secrets` Variable Group에는 최소한 `OPENAI_BASE_URL`, `OPENAI_API_KEY`(비밀), `OPENAI_MODEL`을 등록합니다. SonarQube API 연동을 추가할 때만 별도 비밀 변수를 추가하세요. 각 업무 레포의 Build Service 계정에는 중앙 도구 레포 읽기 권한과 대상 레포 PR 스레드 생성 권한이 필요합니다.
+Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git을 사전 설치해야 합니다. `UsePythonVersion@0`는 self-hosted agent에서 Python을 내려받지 않으므로 공통 템플릿은 설치된 `python`을 사용합니다. AI endpoint에 별도 Variable Group이나 API key는 필요하지 않습니다. 각 업무 레포의 Build Service 계정에는 중앙 도구 레포 읽기 권한과 대상 레포 PR 스레드 생성 권한이 필요합니다.
 
 ## 환경 변수
 
@@ -89,8 +106,9 @@ Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git
 
 - `AZDO_COLLECTION_URL`: 예: `https://server/tfs/DefaultCollection` (프로젝트명 제외). 파이프라인에서는 `System.CollectionUri`를 자동 사용합니다.
 - `AZDO_PAT`: Azure DevOps Server PAT. 파이프라인에서는 `System.AccessToken`을 자동 사용합니다.
-- `OPENAI_BASE_URL`: OpenAI 호환 API의 `/v1`까지의 URL
-- `OPENAI_API_KEY`, `OPENAI_MODEL`: 모델 제공자 인증과 모델명
+- `OPENAI_BASE_URL`: 기본값 `https://test.com/Test/gpt55`. SDK가 여기에 `/chat/completions`를 붙입니다.
+- `OPENAI_MODEL`: 요청의 `model` 값. 기본값 `gpt55`
+- `AI_REQUEST_USER`: 로컬 실제 모델 호출용 사용자 프로필 또는 숫자 계정. 운영 Azure PR에서는 PR의 `createdBy.uniqueName`에서 자동 추출합니다.
 - `MAX_CHANGED_FILES`, `MAX_FILE_CHARS`, `MAX_COMMITS`, `MAX_PROMPT_CHARS`: 모델 전송량 제한
 - `REPOSITORY_ROOT`: 코드 맥락을 조회할 체크아웃 디렉터리. 파이프라인 템플릿이 업무 레포 경로로 자동 설정합니다.
 - `MAX_CONTEXT_ROUNDS`: 컨텍스트 요청 반복 횟수. 기본값 `1`, `0`이면 기존 diff-only 방식이며 안전을 위해 최대 `3`회로 제한됩니다.
@@ -106,10 +124,12 @@ Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git
 ## 검증
 
 ```bash
-pytest
+make test
 ```
 
 ## 운영 유의사항
 
 - `System.AccessToken`을 쓰면 PAT를 별도 배포하지 않아도 되므로 기본 선택으로 권장합니다. 비밀 변수는 로그에 출력하지 마세요.
 - 로컬 모드는 Azure DevOps API를 호출하거나 댓글을 만들지 않습니다. 운영 PR 검증 전 프롬프트와 모델 품질을 확인하는 용도로 사용하세요.
+- 운영 모드는 PR 작성자의 `createdBy.uniqueName` 또는 `directoryAlias`가 `ASIA\250213`/`250213` 같은 숫자 계정 형식이 아니면 AI 호출 전에 명확히 실패합니다. 모든 컨텍스트 계획 및 최종 리뷰 요청의 최상위 `user`에는 `250213`만 전송합니다.
+- 사내 AI 호출은 `OpenAI(http_client=httpx.Client(verify=False), base_url=OPENAI_BASE_URL, api_key="")`로 생성합니다. SSL 인증서 검증 비활성화는 이 사내 AI 클라이언트에만 적용됩니다.

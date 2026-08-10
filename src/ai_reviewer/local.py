@@ -4,11 +4,12 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import subprocess
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from .clients import OpenAICompatibleClient
+from .clients import OpenAICompatibleClient, extract_profile_user
 from .comment_templates import ReviewCommentBuilder
 from .config import Settings
 from .policy import ReviewPolicy
@@ -100,7 +101,14 @@ async def run_local(args: argparse.Namespace, settings: Settings) -> int:
         missing = settings.missing_llm()
         if missing:
             raise RuntimeError(f"Missing configuration: {', '.join(missing)}")
-        llm = OpenAICompatibleClient(settings)
+        if not args.user:
+            raise RuntimeError("Missing configuration: --user or AI_REQUEST_USER")
+        try:
+            ai_user = extract_profile_user(args.user)
+        except ValueError as error:
+            raise RuntimeError(str(error)) from error
+        review_input = replace(review_input, ai_user=ai_user)
+        llm = OpenAICompatibleClient(settings, ai_user)
         try:
             result = await review_with_codebase_context(llm, review_input, settings, policy)
         finally:
@@ -131,6 +139,11 @@ def main() -> None:
     parser.add_argument("--head", default="HEAD", help="Head branch or revision (default: HEAD)")
     parser.add_argument("--title", default="Local Git review")
     parser.add_argument("--description", default="Local review; no Azure DevOps PR description is available.")
+    parser.add_argument(
+        "--user",
+        default=os.environ.get("AI_REQUEST_USER"),
+        help="AI request user; accepts 250213 or an Azure profile such as ASIA\\250213",
+    )
     parser.add_argument("--response-file", help="Use a saved model JSON response instead of calling an LLM")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--output", help="Write report to this path instead of stdout")

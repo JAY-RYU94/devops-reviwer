@@ -2,6 +2,10 @@
 # Do not add `pr:`: YAML PR triggers are not used for Azure Repos Git.
 trigger: none
 
+variables:
+  OPENAI_BASE_URL: https://test.com/Test/gpt55
+  OPENAI_MODEL: gpt55
+
 pool:
   name: Self-Hosted
 
@@ -23,6 +27,5 @@ steps:
       AZDO_REPOSITORY_ID: $(Build.Repository.ID)
       AZDO_PULL_REQUEST_ID: $(System.PullRequest.PullRequestId)
       OPENAI_BASE_URL: $(OPENAI_BASE_URL)
-      OPENAI_API_KEY: $(OPENAI_API_KEY)
       OPENAI_MODEL: $(OPENAI_MODEL)
       REPOSITORY_ROOT: $(Build.SourcesDirectory)

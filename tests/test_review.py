@@ -1,15 +1,18 @@
 import asyncio
 from dataclasses import replace
+import json
 from pathlib import Path
 import subprocess
 import time
 
+import httpx
+from openai import OpenAI
 import pytest
 from pydantic import ValidationError
 import yaml
 
-from ai_reviewer import cli, local
-from ai_reviewer.clients import AzureDevOpsClient
+from ai_reviewer import cli, clients, local
+from ai_reviewer.clients import AzureDevOpsClient, OpenAICompatibleClient, extract_profile_user
 from ai_reviewer.code_context import RepositoryContextCollector, RepositoryContextError
 from ai_reviewer.comment_templates import ReviewCommentBuilder
 from ai_reviewer.config import Settings
@@ -41,7 +44,6 @@ def settings(review_policy_path: str = ".ai-reviewer.yml") -> Settings:
         azdo_collection_url="https://devops.example/tfs/DefaultCollection",
         azdo_pat="token",
         openai_base_url="https://model.example/v1",
-        openai_api_key="key",
         openai_model="model",
         webhook_token=None,
         max_changed_files=20,
@@ -51,6 +53,106 @@ def settings(review_policy_path: str = ".ai-reviewer.yml") -> Settings:
         max_retries=3,
         review_policy_path=review_policy_path,
     )
+
+
+def test_profile_user_extracts_only_numeric_account():
+    assert extract_profile_user(r"ASIA\250213") == "250213"
+    assert extract_profile_user("250213") == "250213"
+    with pytest.raises(ValueError, match="numeric account"):
+        extract_profile_user(r"ASIA\Kyle")
+
+
+@pytest.mark.asyncio
+async def test_openai_request_body_includes_extracted_user():
+    payloads = []
+    request_urls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        request_urls.append(str(request.url))
+        content = '{"requests":[]}' if len(payloads) == 1 else (
+            '{"summary":{"overview":"검토","risk_level":"low","key_changes":[],"recommended_action":"병합 가능"},"findings":[]}'
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                    "logprobs": None,
+                }],
+            },
+        )
+
+    http_client_without_ssl_verify = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        verify=False,
+    )
+    sdk_client = OpenAI(
+        http_client=http_client_without_ssl_verify,
+        base_url="https://test.com/Test/gpt55",
+        api_key="",
+    )
+    client = OpenAICompatibleClient(settings(), "250213", sdk_client)
+    try:
+        await client.context_requests("context prompt", 8)
+        await client.review_result("review prompt", {"/app.py"})
+    finally:
+        await client.close()
+
+    assert len(payloads) == 2
+    assert all(payload["user"] == "250213" for payload in payloads)
+    assert all("ASIA" not in payload["user"] for payload in payloads)
+    assert all(payload["model"] == "model" for payload in payloads)
+    assert request_urls == [
+        "https://test.com/Test/gpt55/chat/completions",
+        "https://test.com/Test/gpt55/chat/completions",
+    ]
+
+
+def test_internal_openai_endpoint_defaults_do_not_require_api_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+
+    configured = Settings.from_env()
+
+    assert configured.openai_base_url == "https://test.com/Test/gpt55"
+    assert configured.openai_model == "gpt55"
+    assert configured.missing_llm() == []
+
+
+def test_openai_sdk_client_disables_ssl_verification_and_uses_empty_key(monkeypatch):
+    captured = {}
+    fake_http_client = object()
+
+    def build_http_client(**kwargs):
+        captured["http"] = kwargs
+        return fake_http_client
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured["openai"] = kwargs
+
+    monkeypatch.setattr(clients.httpx, "Client", build_http_client)
+    monkeypatch.setattr(clients, "OpenAI", FakeOpenAI)
+
+    clients.OpenAICompatibleClient(
+        replace(settings(), openai_base_url="https://test.com/Test/gpt55"),
+        "250213",
+    )
+
+    assert captured["http"] == {"verify": False, "timeout": 90}
+    assert captured["openai"] == {
+        "http_client": fake_http_client,
+        "base_url": "https://test.com/Test/gpt55",
+        "api_key": "",
+        "max_retries": 0,
+    }
 
 
 def test_diff_contains_added_content():
@@ -138,10 +240,15 @@ def test_secret_masker_redacts_diff_before_prompt():
 
 
 def test_secret_masker_preserves_and_redacts_repository_rules():
-    unmasked = replace(review_input(), coding_rules=["api_key = 'sk-abcdefghijklmnopqrstuvwxyz' 사용 금지"])
+    unmasked = replace(
+        review_input(),
+        coding_rules=["api_key = 'sk-abcdefghijklmnopqrstuvwxyz' 사용 금지"],
+        ai_user="250213",
+    )
     masked = SecretMasker().sanitize(unmasked)
     assert masked.coding_rules
     assert "sk-abcdefghijklmnopqrstuvwxyz" not in masked.coding_rules[0]
+    assert masked.ai_user == "250213"
 
 
 def test_secret_masker_redacts_hyphenated_openai_key_in_authorization_header():
@@ -491,6 +598,7 @@ async def test_azure_input_uses_common_base_and_handles_delete_and_rename():
             root: {
                 "lastMergeSourceCommit": {"commitId": "source"},
                 "lastMergeTargetCommit": {"commitId": "target"},
+                "createdBy": {"uniqueName": "ASIA\\250213"},
                 "title": "title",
             },
             f"{root}/commits": {"value": []},
@@ -519,6 +627,7 @@ async def test_azure_input_uses_common_base_and_handles_delete_and_rename():
         ChangedFile("/deleted.py", "removed\n", "", is_deleted=True),
         ChangedFile("/new.py", "old path\n", "new path\n", previous_path="/old.py"),
     ]
+    assert result.ai_user == "250213"
     assert ("/app.py", "target", True) not in client.content_calls
     assert ("/old.py", "base", True) in client.content_calls
 
@@ -555,7 +664,7 @@ async def test_blocked_review_remains_failed_on_rerun(monkeypatch, tmp_path):
             self.policy_commits = []
 
         async def fetch_review_input(self, *args):
-            return review_input()
+            return replace(review_input(), ai_user="250213")
 
         async def review_markers(self, *args):
             return self.markers
@@ -581,11 +690,18 @@ async def test_blocked_review_remains_failed_on_rerun(monkeypatch, tmp_path):
             pass
 
     azdo = FakeAzdo()
+    llm_users = []
+
+    def fake_llm(unused_settings, user):
+        llm_users.append(user)
+        return FakeLlm()
+
     monkeypatch.setattr(cli, "AzureDevOpsClient", lambda unused: azdo)
-    monkeypatch.setattr(cli, "OpenAICompatibleClient", lambda unused: FakeLlm())
+    monkeypatch.setattr(cli, "OpenAICompatibleClient", fake_llm)
 
     first = await cli.review_pull_request(settings(), "Project", "repo", 7)
     assert first == 1
+    assert llm_users == ["250213"]
     assert "ai-reviewer:review-blocked" in azdo.comments[-1]
     assert azdo.policy_commits == ["b" * 40]
 
@@ -608,3 +724,17 @@ def test_reusable_pipeline_uses_explicit_checkout_and_policy_paths():
     assert review_step["workingDirectory"] == "$(Pipeline.Workspace)/s/application"
     assert review_step["env"]["REVIEW_POLICY_PATH"] == "$(Pipeline.Workspace)/s/application/.ai-reviewer.yml"
     assert review_step["env"]["REPOSITORY_ROOT"] == "$(Pipeline.Workspace)/s/application"
+
+
+def test_pipeline_examples_include_ready_to_use_internal_ai_defaults():
+    direct = yaml.safe_load(Path("azure-pipelines.yml").read_text(encoding="utf-8"))
+    reusable = yaml.safe_load(
+        Path("examples/azure-pipelines.ai-reviewer.yml").read_text(encoding="utf-8")
+    )
+
+    expected = {
+        "OPENAI_BASE_URL": "https://test.com/Test/gpt55",
+        "OPENAI_MODEL": "gpt55",
+    }
+    assert direct["variables"] == expected
+    assert reusable["variables"] == expected

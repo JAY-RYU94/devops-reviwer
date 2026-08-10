@@ -51,6 +51,7 @@ class SecretMasker:
             sanitized_pr,
             files,
             coding_rules=[self.redact(rule) for rule in review_input.coding_rules],
+            ai_user=review_input.ai_user,
         )
 
     def sanitize_result(self, result: ReviewResult) -> ReviewResult:
