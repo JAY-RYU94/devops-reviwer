@@ -30,6 +30,16 @@ def extract_profile_user(profile: str) -> str:
     return match.group(1)
 
 
+def exact_endpoint_hook(endpoint: str) -> Callable[[httpx.Request], None]:
+    """Keep the SDK call surface while posting to a non-standard exact endpoint."""
+    endpoint_url = httpx.URL(endpoint)
+
+    def rewrite_url(request: httpx.Request) -> None:
+        request.url = endpoint_url
+
+    return rewrite_url
+
+
 class AzureDevOpsClient:
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
         token = b64encode(f":{settings.azdo_pat}".encode()).decode()
@@ -176,7 +186,11 @@ class OpenAICompatibleClient:
         self.settings = settings
         self.user = user
         if client is None:
-            http_client_without_ssl_verify = httpx.Client(verify=False, timeout=90)
+            http_client_without_ssl_verify = httpx.Client(
+                verify=False,
+                timeout=90,
+                event_hooks={"request": [exact_endpoint_hook(settings.openai_base_url)]},
+            )
             client = OpenAI(
                 http_client=http_client_without_ssl_verify,
                 base_url=settings.openai_base_url,

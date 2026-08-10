@@ -12,7 +12,7 @@ from pydantic import ValidationError
 import yaml
 
 from ai_reviewer import cli, clients, local
-from ai_reviewer.clients import AzureDevOpsClient, OpenAICompatibleClient, extract_profile_user
+from ai_reviewer.clients import AzureDevOpsClient, OpenAICompatibleClient, exact_endpoint_hook, extract_profile_user
 from ai_reviewer.code_context import RepositoryContextCollector, RepositoryContextError
 from ai_reviewer.comment_templates import ReviewCommentBuilder
 from ai_reviewer.config import Settings
@@ -92,6 +92,7 @@ async def test_openai_request_body_includes_extracted_user():
     http_client_without_ssl_verify = httpx.Client(
         transport=httpx.MockTransport(handler),
         verify=False,
+        event_hooks={"request": [exact_endpoint_hook("https://test.com/Test/gpt55")]},
     )
     sdk_client = OpenAI(
         http_client=http_client_without_ssl_verify,
@@ -110,8 +111,8 @@ async def test_openai_request_body_includes_extracted_user():
     assert all("ASIA" not in payload["user"] for payload in payloads)
     assert all(payload["model"] == "model" for payload in payloads)
     assert request_urls == [
-        "https://test.com/Test/gpt55/chat/completions",
-        "https://test.com/Test/gpt55/chat/completions",
+        "https://test.com/Test/gpt55",
+        "https://test.com/Test/gpt55",
     ]
 
 
@@ -146,7 +147,12 @@ def test_openai_sdk_client_disables_ssl_verification_and_uses_empty_key(monkeypa
         "250213",
     )
 
-    assert captured["http"] == {"verify": False, "timeout": 90}
+    assert captured["http"]["verify"] is False
+    assert captured["http"]["timeout"] == 90
+    hook = captured["http"]["event_hooks"]["request"][0]
+    request = httpx.Request("POST", "https://test.com/Test/gpt55/chat/completions")
+    hook(request)
+    assert str(request.url) == "https://test.com/Test/gpt55"
     assert captured["openai"] == {
         "http_client": fake_http_client,
         "base_url": "https://test.com/Test/gpt55",

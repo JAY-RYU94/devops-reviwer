@@ -10,9 +10,9 @@ Azure DevOps Branch Policy (Build Validation)
   -> ai-reviewer CLI
   -> Azure DevOps REST API: PR 변경 파일 및 작성자 프로필 조회
   -> createdBy.uniqueName의 계정 부분 추출 (ASIA\250213 -> 250213)
-  -> OpenAI-compatible /chat/completions: 필요한 코드 맥락 계획
+  -> 설정된 사내 AI endpoint: 필요한 코드 맥락 계획
   -> 체크아웃된 Git 소스 커밋: 경로·심볼 맥락 수집
-  -> OpenAI-compatible /chat/completions: 최종 리뷰
+  -> 설정된 사내 AI endpoint: 최종 리뷰
   -> Azure DevOps REST API: PR comment thread 게시
 ```
 
@@ -106,7 +106,7 @@ Azure DevOps Server 2022의 self-hosted agent에는 Python 3.11 이상, pip, Git
 
 - `AZDO_COLLECTION_URL`: 예: `https://server/tfs/DefaultCollection` (프로젝트명 제외). 파이프라인에서는 `System.CollectionUri`를 자동 사용합니다.
 - `AZDO_PAT`: Azure DevOps Server PAT. 파이프라인에서는 `System.AccessToken`을 자동 사용합니다.
-- `OPENAI_BASE_URL`: 기본값 `https://test.com/Test/gpt55`. SDK가 여기에 `/chat/completions`를 붙입니다.
+- `OPENAI_BASE_URL`: 기본값이자 실제 POST 주소 `https://test.com/Test/gpt55`. 별도 경로를 붙이지 않습니다.
 - `OPENAI_MODEL`: 요청의 `model` 값. 기본값 `gpt55`
 - `AI_REQUEST_USER`: 로컬 실제 모델 호출용 사용자 프로필 또는 숫자 계정. 운영 Azure PR에서는 PR의 `createdBy.uniqueName`에서 자동 추출합니다.
 - `MAX_CHANGED_FILES`, `MAX_FILE_CHARS`, `MAX_COMMITS`, `MAX_PROMPT_CHARS`: 모델 전송량 제한
@@ -132,4 +132,4 @@ make test
 - `System.AccessToken`을 쓰면 PAT를 별도 배포하지 않아도 되므로 기본 선택으로 권장합니다. 비밀 변수는 로그에 출력하지 마세요.
 - 로컬 모드는 Azure DevOps API를 호출하거나 댓글을 만들지 않습니다. 운영 PR 검증 전 프롬프트와 모델 품질을 확인하는 용도로 사용하세요.
 - 운영 모드는 PR 작성자의 `createdBy.uniqueName` 또는 `directoryAlias`가 `ASIA\250213`/`250213` 같은 숫자 계정 형식이 아니면 AI 호출 전에 명확히 실패합니다. 모든 컨텍스트 계획 및 최종 리뷰 요청의 최상위 `user`에는 `250213`만 전송합니다.
-- 사내 AI 호출은 `OpenAI(http_client=httpx.Client(verify=False), base_url=OPENAI_BASE_URL, api_key="")`로 생성합니다. SSL 인증서 검증 비활성화는 이 사내 AI 클라이언트에만 적용됩니다.
+- 사내 AI 호출은 `OpenAI(http_client=httpx.Client(verify=False), base_url=OPENAI_BASE_URL, api_key="")`로 생성합니다. `client.chat.completions.create(...)` 호출은 유지하되 실제 POST URL은 `OPENAI_BASE_URL`과 정확히 같도록 고정합니다. SSL 인증서 검증 비활성화는 이 사내 AI 클라이언트에만 적용됩니다.
